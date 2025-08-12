@@ -3,6 +3,8 @@
 # Retention and pool name parameters
 RETENTION_DAYS=7
 POOL="zroot"
+BACKUP_POOL="backupusb"
+BACKUP_DATASET="${BACKUP_POOL}/zroot-backup"
 
 DATE=$(date +%F)
 SNAPNAME="daily-${DATE}"
@@ -21,7 +23,6 @@ trim_log() {
     fi
   fi
 }
-
 
 # Output to both terminal and log file
 {
@@ -48,10 +49,32 @@ trim_log() {
         zfs destroy -r "$OLD_SNAP"
       done
     fi
-
   done
 
+  # Replicate to USB backup pool
+  echo "=== Starting replication to USB backup pool ($BACKUP_POOL) ==="
+  if zpool list "$BACKUP_POOL" >/dev/null 2>&1; then
+    # Initial replication if target dataset does not exist yet
+    if ! zfs list "$BACKUP_DATASET" >/dev/null 2>&1; then
+      echo "Performing initial full send..."
+      zfs send -R "${POOL}@${SNAPNAME}" | zfs receive -F "$BACKUP_DATASET"
+    else
+      # Incremental replication from last snapshot available on USB
+      LAST_BACKUP_SNAP=$(zfs list -t snapshot -o name -s creation | grep "^${BACKUP_DATASET}@daily-" | tail -n 1 | sed "s|${BACKUP_DATASET}@||")
+      if [ -n "$LAST_BACKUP_SNAP" ]; then
+        echo "Performing incremental send from $LAST_BACKUP_SNAP..."
+        zfs send -R -i "${POOL}@${LAST_BACKUP_SNAP}" "${POOL}@${SNAPNAME}" | zfs receive -F "$BACKUP_DATASET"
+      else
+        echo "No previous backup snapshots found, performing full send..."
+        zfs send -R "${POOL}@${SNAPNAME}" | zfs receive -F "$BACKUP_DATASET"
+      fi
+    fi
+  else
+    echo "Backup pool $BACKUP_POOL not found. Skipping replication."
+  fi
+
   echo "==== $(date '+%Y-%m-%d %H:%M:%S') Snapshot run complete ===="
+  echo " "
 } 2>&1 | tee -a "$LOGFILE"
 
 # Trim the log file to last $MAX_LOG_LINES lines
